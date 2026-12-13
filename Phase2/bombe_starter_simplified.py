@@ -134,7 +134,35 @@ def _core_tables(order: tuple[str, str, str], positions: str, last_index: int) -
     #   * for every contact x=0..25, calculate rotor-only transformation
     #     R_i(x) using forward rotor trip, reflector, backward rotor trip
     # Return a list of length last_index+1, each a tuple of 26 indices.
-    raise NotImplementedError('TODO 4: _core_tables')
+    if len(order) != 3 or len(set(order)) != 3 or len(positions) != 3:
+        raise ValueError("Expected three distinct rotors and three positions")
+    left, middle, right = [
+        Rotor(name, *ROTOR_SPECS[name], pos)
+        for name, pos in zip(order, positions)
+    ]
+
+    reflector = Reflector(REFLECTOR_B)
+    tables = []
+
+    for _ in range(last_index + 1):
+        middle_step = middle.at_notch or right.at_notch
+        if middle.at_notch:
+            left.advance()
+        if middle_step:
+            middle.advance()
+
+        right.advance()
+        table = []
+
+        for x in range(26):
+            for rotor in (right, middle, left):
+                x = rotor.forward(x)
+            x = reflector.reflect(x)
+            for rotor in (left, middle, right):
+                x = rotor.backward(x)
+            table.append(x)
+        tables.append(tuple(table))
+    return tables
 
 
 def _assign(mapping: dict[str, str], a: str, b: str) -> bool:
@@ -245,7 +273,49 @@ class BombeSimulator:
         # ValueError. Reject > max_pairs nontrivial swaps.
         # Return partial mapping, pair list, fixed letters, and counts of
         # checked / unresolved menu edges (see instructor specification).
-        raise NotImplementedError('TODO 5: BombeSimulator.propagate')
+        if (test_letter not in ALPHABET or
+                guessed_partner not in ALPHABET or
+                len(test_letter) != 1 or
+                len(guessed_partner) != 1):
+            raise ValueError("Expected two single letters")
+
+        tables = _core_tables(order, positions, menu.edges[-1][0])
+        mapping = {}
+        _assign(mapping, test_letter, guessed_partner)
+        previous = -1
+
+        while previous != len(mapping):
+            previous = len(mapping)
+            for i, a, b in menu.edges:
+                for source, target in ((a, b), (b, a)):
+                    if source in mapping:
+                        x = ALPHABET.index(mapping[source])
+                        result = ALPHABET[tables[i][x]]
+                        _assign(mapping, target, result)
+            if _pair_count(mapping) > max_pairs:
+                raise ValueError("Too many cables")
+
+        pairs = tuple(sorted(
+            a + b for a, b in mapping.items() if a < b
+        ))
+        fixed = tuple(sorted(
+            a for a, b in mapping.items() if a == b
+        ))
+        checked = sum(
+            a in mapping and b in mapping
+            for i, a, b in menu.edges
+        )
+        return {
+            "order": order,
+            "positions": positions,
+            "test_letter": test_letter,
+            "guessed_partner": guessed_partner,
+            "mapping": mapping,
+            "pairs": pairs,
+            "fixed_letters": fixed,
+            "checked_edges": checked,
+            "unresolved_edges": len(menu.edges) - checked
+        }
 
     def run_menu(self, menu: CribMenu, order: tuple[str, str, str],
                  positions_to_try, test_letter: str | None = None,
@@ -258,8 +328,23 @@ class BombeSimulator:
         # TODO 6: For each candidate starting window and each hypothesized
         # partner, call propagate(). Discard contradictions and report all
         # surviving partial hypotheses. Never claim they are complete keys.
-        raise NotImplementedError('TODO 6: BombeSimulator.run_menu')
-
+        letter = test_letter or menu.suggested_test_letter()
+        stops = []
+        for positions in positions_to_try:
+            for partner in partners:
+                try:
+                    result = self.propagate(
+                        menu,
+                        order,
+                        positions,
+                        letter,
+                        partner,
+                        max_pairs
+                    )
+                except ValueError:
+                    continue
+                stops.append(result)
+        return stops
 
 class CandidateChecker:
     """Verify FULL candidate configurations using the completed Phase 1 Enigma.
@@ -275,8 +360,25 @@ class CandidateChecker:
         # TODO 7: Build a fresh completed Phase 1 machine with ALL proposed
         # plugboard pairs, decrypt the ciphertext, and check its crib slice.
         # Return a dict matching the documented instructor interface.
-        raise NotImplementedError('TODO 7: CandidateChecker.check')
+        machine = make_machine(
+            positions=positions,
+            order=order,
+            pairs=pairs
+        )
 
+        plaintext = machine.process_text(self._ciphertext)
+        crib_slice = plaintext[
+            self.menu.offset:self.menu.offset + len(self.menu.crib)
+        ]
+
+        return {
+            "order": order,
+            "positions": positions,
+            "pairs": pairs,
+            "matches_crib": crib_slice == self.menu.crib,
+            "plaintext": plaintext,
+            "crib_slice": crib_slice,
+        }
 
 def main():
     """Run the classroom exercise after completing the TODO methods."""
